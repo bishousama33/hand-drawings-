@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QuickDraw-CNN | 3D Live Demo</title>
+<style>
+:root{--bg:#07090d;--panel:#0c0f14;--line:#1b2230;--tx:#cbd5e1;--mut:#64748b;--or:#f59e0b;--gr:#10b981}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+h1{font-size:15px;margin:0;letter-spacing:.08em;text-transform:uppercase}
+#status{color:var(--mut);font-size:12px}
+main{display:grid;grid-template-columns:minmax(280px,340px) 1fr;gap:14px;padding:14px}
+@media(max-width:820px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line)}
+.hd{padding:9px 12px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.1em;text-transform:uppercase;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.hd small{color:var(--mut)}
+.pad{padding:12px}
+canvas{display:block;image-rendering:pixelated}
+#draw{background:#000;border:1px solid var(--line);width:100%;max-width:300px;aspect-ratio:1;touch-action:none;cursor:crosshair;image-rendering:auto}
+.row2{display:flex;gap:10px;align-items:flex-start;margin-top:10px}
+#prev{width:84px;height:84px;border:1px solid var(--line)}
+button,.btn{background:#10141b;color:var(--tx);border:1px solid var(--line);padding:7px 12px;font:inherit;text-transform:uppercase;letter-spacing:.06em;cursor:pointer}
+button:hover{border-color:var(--mut)}
+.go{background:var(--or);color:#000;border-color:var(--or);font-weight:700}
+.col{display:flex;flex-direction:column;gap:8px;flex:1}
+h3{margin:14px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;display:flex;justify-content:space-between}
+.g{color:var(--gr)}.o{color:var(--or)}
+.bar{display:grid;grid-template-columns:78px 1fr 48px;gap:8px;align-items:center;margin:3px 0}
+.bar i{display:block;height:8px;border:1px solid var(--line)}
+.bar b{display:block;height:100%}
+.bar em{font-style:normal;text-align:right}
+#stage{height:340px;perspective:900px;overflow:hidden;position:relative;cursor:grab;user-select:none;touch-action:none}
+#scene{position:absolute;left:50%;top:50%;transform-style:preserve-3d}
+.slab{position:absolute;border:1px solid;transform-style:preserve-3d}
+.lbl{position:absolute;left:10px;bottom:8px;right:10px;color:var(--mut);font-size:11px}
+#maps{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px}
+#maps canvas{width:100%;aspect-ratio:1;border:1px solid var(--line);background:#000}
+.full{grid-column:1/-1}
+.note{color:var(--mut);font-size:11px;margin-top:8px}
+input[type=file]{color:var(--mut);font:inherit}
+</style>
+</head>
+<body>
+<header>
+  <h1>QuickDraw-CNN / 3D live demo</h1>
+  <span id="status">Loading weights.json ...</span>
+</header>
+<main>
+  <section>
+    <div class="hd">01A / Sketch input <small>mouse or touch</small></div>
+    <div class="pad">
+      <canvas id="draw" width="280" height="280"></canvas>
+      <div class="row2">
+        <canvas id="prev" width="28" height="28"></canvas>
+        <div class="col"><button id="clear">Clear</button><button class="go" id="run">Run forward</button></div>
+      </div>
+      <h3><span class="g" id="n1">Shift-robust CNN</span><span class="g" id="t1"></span></h3><div id="r1"></div>
+      <h3><span class="o" id="n2">Standard CNN</span><span class="o" id="t2"></span></h3><div id="r2"></div>
+      <p class="note">Draw one doodle, white on black. Both networks run in your browser with plain JavaScript, no server.</p>
+      <p class="note" id="loader" hidden>weights.json was not found next to this page. Load it here: <input type="file" id="file" accept=".json"></p>
+    </div>
+  </section>
+  <div style="display:grid;gap:14px;align-content:start">
+    <section>
+      <div class="hd">01B / 3D architecture <span><button id="fly">Fly-through</button> <button id="reset">Reset</button></span></div>
+      <div id="stage"><div id="scene"></div><div class="lbl" id="arch"></div></div>
+    </section>
+    <section>
+      <div class="hd">01C / Conv1 feature maps <small>first 8 filters, live</small></div>
+      <div class="pad"><div id="maps"></div></div>
+    </section>
+  </div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let D=null, spin=false, rx=-22, ry=-38;
+
+/* ---------- forward pass in plain JS (same math as Keras) ---------- */
+function conv(t,L){
+  const {y:x,H,W,C}=t,k=L.k,O=L.out,same=L.padding==="same",p=same?(k-1)>>1:0;
+  const oh=same?H:H-k+1,ow=same?W:W-k+1,y=new Float32Array(oh*ow*O);
+  for(let oy=0;oy<oh;oy++)for(let ox=0;ox<ow;ox++)for(let co=0;co<O;co++){
+    let s=L.b[co];
+    for(let ky=0;ky<k;ky++){const iy=oy+ky-p;if(iy<0||iy>=H)continue;
+      for(let kx=0;kx<k;kx++){const ix=ox+kx-p;if(ix<0||ix>=W)continue;
+        const xb=(iy*W+ix)*C,wb=(ky*k+kx)*C*O+co;
+        for(let ci=0;ci<C;ci++)s+=x[xb+ci]*L.w[wb+ci*O];}}
+    y[(oy*ow+ox)*O+co]=(L.act==="relu"&&s<0)?0:s;}
+  return {y,H:oh,W:ow,C:O};
+}
+function pool(t){
+  const {y:x,H,W,C}=t,oh=H>>1,ow=W>>1,y=new Float32Array(oh*ow*C);
+  for(let oy=0;oy<oh;oy++)for(let ox=0;ox<ow;ox++)for(let c=0;c<C;c++){
+    let m=-1e9;
+    for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){const v=x[((oy*2+dy)*W+ox*2+dx)*C+c];if(v>m)m=v;}
+    y[(oy*ow+ox)*C+c]=m;}
+  return {y,H:oh,W:ow,C};
+}
+function dense(t,L){
+  const x=t.y,n=x.length,O=L.out,y=new Float32Array(O);
+  for(let o=0;o<O;o++){let s=L.b[o];for(let i=0;i<n;i++)s+=x[i]*L.w[i*O+o];y[o]=(L.act==="relu"&&s<0)?0:s;}
+  if(L.act==="softmax"){const m=Math.max(...y);let z=0;for(let o=0;o<O;o++){y[o]=Math.exp(y[o]-m);z+=y[o];}for(let o=0;o<O;o++)y[o]/=z;}
+  return {y,H:1,W:1,C:O};
+}
+function forward(M,x){
+  let t={y:x,H:28,W:28,C:1};const acts=[];
+  for(const L of M.layers){
+    if(L.type==="conv")t=conv(t,L);else if(L.type==="pool")t=pool(t);
+    else if(L.type==="dense")t=dense(t,L);   // flatten is a no-op: data is already stored H,W,C
+    acts.push(t);}
+  return {probs:t.y,acts};
+}
+
+/* ---------- sketch canvas ---------- */
+const cv=$("#draw"),cx=cv.getContext("2d"),sm=document.createElement("canvas");sm.width=sm.height=28;
+const sx=sm.getContext("2d",{willReadFrequently:true}),pv=$("#prev").getContext("2d");
+function wipe(){cx.fillStyle="#000";cx.fillRect(0,0,280,280);cx.lineCap=cx.lineJoin="round";cx.lineWidth=18;cx.strokeStyle="#fff";}
+wipe();
+let down=false,last=null,busy=false;
+function pt(e){const r=cv.getBoundingClientRect();return [(e.clientX-r.left)*280/r.width,(e.clientY-r.top)*280/r.height];}
+cv.onpointerdown=e=>{down=true;cv.setPointerCapture(e.pointerId);last=pt(e);cx.beginPath();cx.moveTo(...last);cx.lineTo(last[0]+.1,last[1]);cx.stroke();};
+cv.onpointermove=e=>{if(!down)return;const p=pt(e);cx.beginPath();cx.moveTo(...last);cx.lineTo(...p);cx.stroke();last=p;
+  if(!busy){busy=true;setTimeout(()=>{busy=false;predict();},90);}};
+cv.onpointerup=()=>{down=false;predict();};
+$("#clear").onclick=()=>{wipe();pv.clearRect(0,0,28,28);$("#r1").innerHTML=$("#r2").innerHTML="";$("#t1").textContent=$("#t2").textContent="";};
+$("#run").onclick=()=>predict();
+
+function readInput(){
+  sx.imageSmoothingQuality="high";sx.drawImage(cv,0,0,28,28);
+  const d=sx.getImageData(0,0,28,28).data,x=new Float32Array(784);
+  for(let i=0;i<784;i++)x[i]=d[i*4]/255;
+  pv.imageSmoothingEnabled=false;pv.drawImage(sm,0,0);
+  return x;
+}
+
+/* ---------- UI updates ---------- */
+function bars(el,tag,probs,cls,color){
+  const top=[...probs].map((p,i)=>[p,i]).sort((a,b)=>b[0]-a[0]).slice(0,3);
+  $(tag).textContent=cls[top[0][1]].toUpperCase()+" "+(top[0][0]*100).toFixed(1)+"%";
+  $(el).innerHTML=top.map(([p,i])=>`<div class="bar"><span>${cls[i].toUpperCase()}</span><i><b style="width:${p*100}%;background:${color}"></b></i><em>${(p*100).toFixed(1)}%</em></div>`).join("");
+}
+function predict(){
+  if(!D)return;
+  const x=readInput(),R=forward(D.models.robust,x),S=forward(D.models.standard,x);
+  bars("#r1","#t1",R.probs,D.classes,"var(--gr)");bars("#r2","#t2",S.probs,D.classes,"var(--or)");
+  drawMaps(R.acts[0]);tint(R.acts);
+}
+function drawMaps(t){
+  const box=$("#maps");if(!box.children.length){for(let i=0;i<8;i++){const c=document.createElement("canvas");c.width=c.height=28;box.appendChild(c);}}
+  [...box.children].forEach((c,ch)=>{
+    const g=c.getContext("2d"),im=g.createImageData(28,28);let m=1e-6;
+    for(let i=0;i<784;i++)m=Math.max(m,t.y[i*t.C+ch]);
+    for(let i=0;i<784;i++){const v=t.y[i*t.C+ch]/m;im.data.set([255*v,150*v,20*v,255],i*4);}
+    g.putImageData(im,0,0);});
+}
+
+/* ---------- 3D architecture (CSS 3D, drag to orbit) ---------- */
+let groups=[];
+function build(){
+  const sc=$("#scene");sc.innerHTML="";groups=[];
+  let H=28,C=1,x=0;const spec=[{n:"INPUT "+28+"x28",H:28,C:1,col:"#f59e0b",act:-1}];
+  D.models.robust.layers.forEach((L,i)=>{
+    if(L.type==="conv"){C=L.out;spec.push({n:"CONV("+C+"f)",H,C,col:C>16?"#10b981":"#e2e8f0",act:i});}
+    else if(L.type==="pool"){H>>=1;spec.push({n:"POOL",H,C,col:"#94a3b8",act:i});}
+    else if(L.type==="dense"){spec.push({n:(L.act==="softmax"?"SOFTMAX(":"DENSE(")+L.out+")",vec:L.out,col:L.act==="softmax"?"#10b981":"#f59e0b",act:i});}
+  });
+  const w=spec.map(s=>(s.vec?1:Math.min(s.C,10))*5+46).reduce((a,b)=>a+b,0);x=-w/2;
+  spec.forEach(s=>{
+    const g=[],n=s.vec?1:Math.min(s.C,10),size=s.vec?10:s.H*3.4,hh=s.vec?Math.min(150,20+s.vec*1.6):size;
+    for(let i=0;i<n;i++){
+      const d=document.createElement("div");d.className="slab";
+      d.style.cssText=`width:${size}px;height:${hh}px;margin:${-hh/2}px 0 0 ${-size/2}px;border-color:${s.col};background:${s.col}22;transform:translate3d(${x+i*5}px,0,0) rotateY(90deg)`;
+      sc.appendChild(d);g.push(d);}
+    groups.push({g,act:s.act,C:s.C||s.vec});x+=n*5+46;});
+  $("#arch").textContent="INPUT(28x28) -> "+spec.slice(1).map(s=>s.n).join(" -> ");
+  turn();
+}
+function tint(acts){
+  groups.forEach(o=>{if(o.act<0)return;const t=acts[o.act];if(!t)return;
+    const per=t.y.length/t.C;let mx=1e-6;const ms=o.g.map((_,i)=>{const c=Math.floor(i*t.C/o.g.length);let s=0;
+      if(t.H===1&&t.W===1){s=t.y[c];}else{for(let j=0;j<per;j++)s+=t.y[j*t.C+c];s/=per;}mx=Math.max(mx,s);return s;});
+    o.g.forEach((d,i)=>d.style.opacity=(.25+.75*ms[i]/mx).toFixed(2));});
+}
+function turn(){$("#scene").style.transform=`rotateX(${rx}deg) rotateY(${ry}deg)`;}
+const st=$("#stage");let drag=null;
+st.onpointerdown=e=>{drag=[e.clientX,e.clientY];st.setPointerCapture(e.pointerId);st.style.cursor="grabbing";};
+st.onpointermove=e=>{if(!drag)return;ry+=(e.clientX-drag[0])*.4;rx=Math.max(-80,Math.min(80,rx-(e.clientY-drag[1])*.4));drag=[e.clientX,e.clientY];turn();};
+st.onpointerup=()=>{drag=null;st.style.cursor="grab";};
+$("#reset").onclick=()=>{rx=-22;ry=-38;spin=false;turn();};
+$("#fly").onclick=()=>{spin=!spin;};
+(function loop(){if(spin&&!drag){ry+=.5;turn();}requestAnimationFrame(loop);})();
+
+/* ---------- load weights ---------- */
+function ready(){
+  const a=D.models.robust,b=D.models.standard;
+  $("#n1").textContent="Shift-robust CNN (aug)";$("#n2").textContent="Standard CNN (centered)";
+  $("#status").textContent=`${D.classes.length} classes | robust: ${a.params.toLocaleString()} params, ${(a.acc4*100).toFixed(2)}% at 4px shift | standard: ${b.params.toLocaleString()} params, ${(b.acc4*100).toFixed(2)}% at 4px shift`;
+  $("#loader").hidden=true;build();
+}
+fetch("weights.json").then(r=>r.json()).then(j=>{D=j;ready();}).catch(()=>{$("#status").textContent="weights.json not found";$("#loader").hidden=false;});
+$("#file").onchange=async e=>{D=JSON.parse(await e.target.files[0].text());ready();};
+</script>
+</body>
+</html>
